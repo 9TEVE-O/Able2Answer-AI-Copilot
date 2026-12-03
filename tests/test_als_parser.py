@@ -140,3 +140,40 @@ class TestSessionQualityReport:
     def test_passes_through_parse_error(self, tmp_path):
         report = get_session_quality_report(tmp_path / "missing.als")
         assert "error" in report
+
+
+@pytest.mark.parametrize("value", ["inf", "nan", "invalid", "0", "-44100", "44100.5", None])
+def test_unknown_clip_sample_rate_preserves_partial_report(tmp_path, value):
+    original = '<DefaultSampleRate Value="48000" />'
+    replacement = "" if value is None else f'<DefaultSampleRate Value="{value}" />'
+    report = get_session_quality_report(_make_als_file(tmp_path, _ALS_XML.replace(original, replacement)))
+    assert "error" not in report
+    assert report["tempo_bpm"] == 128.0
+    assert report["track_count"] == 4
+    assert report["audio_clip_native_sample_rates"] == [44100]
+    assert report["audio_clips_without_valid_sample_rate"] == 1
+    assert report["sample_rate_mismatch_detected"] is False
+    assert any("sample rate metadata" in issue.lower() for issue in report["quality_issues"])
+    assert not any("session looks clean" in advice.lower() for advice in report["recommendations"])
+
+
+def test_unknown_rate_does_not_hide_observed_mismatch(tmp_path):
+    xml = _ALS_XML.replace('<MidiClip Id="3" />', '<MidiClip Id="3" /><AudioClip Id="5" />')
+    report = get_session_quality_report(_make_als_file(tmp_path, xml))
+    assert report["audio_clip_native_sample_rates"] == [44100, 48000]
+    assert report["audio_clips_without_valid_sample_rate"] == 1
+    assert report["sample_rate_mismatch_detected"] is True
+    assert report["issue_count"] == 2
+
+
+def test_valid_sample_rate_metadata_is_complete(tmp_path):
+    report = get_session_quality_report(_make_als_file(tmp_path))
+    assert report["audio_clips_without_valid_sample_rate"] == 0
+    assert report["issue_count"] == 1
+
+
+def test_no_audio_clips_is_not_missing_metadata(tmp_path):
+    report = get_session_quality_report(_make_als_file(tmp_path, '<Ableton><LiveSet><Tracks /></LiveSet></Ableton>'))
+    assert report["audio_clip_native_sample_rates"] == []
+    assert report["audio_clips_without_valid_sample_rate"] == 0
+    assert report["issue_count"] == 0
