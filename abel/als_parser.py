@@ -49,6 +49,7 @@ def parse_als(path: str | Path) -> dict[str, Any]:
         "total_clip_count": sum(t["clip_count"] for t in tracks),
         "audio_clip_native_sample_rates": audio_clip_data["sample_rates"],
         "sample_rate_mismatch_detected": audio_clip_data["has_mismatch"],
+        "audio_clips_without_valid_sample_rate": audio_clip_data["unknown_count"],
         "devices": _extract_devices(live_set),
     }
 
@@ -72,6 +73,17 @@ def get_session_quality_report(path: str | Path) -> dict[str, Any]:
             "Consolidate or re-export clips to a consistent sample rate. "
             "In Live: select the clip → Cmd+J / Ctrl+J to consolidate, "
             "or re-record at the project sample rate."
+        )
+
+    unknown_count = session["audio_clips_without_valid_sample_rate"]
+    if unknown_count:
+        issues.append(
+            f"Sample rate metadata is missing or invalid for {unknown_count} audio clip(s). "
+            "The sample rate assessment is incomplete."
+        )
+        recommendations.append(
+            "Inspect the affected clips and their original audio files in Live before "
+            "drawing conclusions about sample rate consistency."
         )
 
     track_count = session["track_count"]
@@ -151,15 +163,24 @@ def _extract_tracks(live_set: ET.Element) -> list[dict[str, Any]]:
 
 def _extract_audio_clip_sample_rates(live_set: ET.Element) -> dict[str, Any]:
     rates: list[int] = []
+    unknown_count = 0
     for clip in live_set.findall(".//AudioClip"):
         sr_elem = clip.find("SampleRef/DefaultSampleRate")
-        if sr_elem is not None:
-            try:
-                rates.append(int(float(sr_elem.get("Value", ""))))
-            except (ValueError, TypeError):
-                pass
+        try:
+            rate = float(sr_elem.get("Value", "") if sr_elem is not None else "")
+        except (ValueError, TypeError):
+            unknown_count += 1
+            continue
+        if not rate.is_integer() or rate <= 0:
+            unknown_count += 1
+            continue
+        rates.append(int(rate))
     unique = sorted(set(rates))
-    return {"sample_rates": unique, "has_mismatch": len(unique) > 1}
+    return {
+        "sample_rates": unique,
+        "has_mismatch": len(unique) > 1,
+        "unknown_count": unknown_count,
+    }
 
 
 def _extract_devices(live_set: ET.Element) -> list[str]:
